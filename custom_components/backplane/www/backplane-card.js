@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.7.1";
+const BP_VERSION = "0.8.0";
 
 const SPEED_COLORS = [
   [10000, "#00e5ff"],
@@ -844,6 +844,9 @@ class BackplaneCard extends HTMLElement {
       kv("Speed", port.up ? speedLabel(port.spd) : "-", port.up ? speedColor(port.spd) : null),
       kv("In", fmtRate(port.in), IN_COLOR),
       kv("Out", fmtRate(port.out), OUT_COLOR),
+      port.sfp ? kv("Transceiver", port.sfp.type || "SFP") : "",
+      port.sfp && port.sfp.t != null ? kv("SFP temp", `${Number(port.sfp.t).toFixed(1)} \u00b0C`, port.sfp.t >= 70 ? "#ffb300" : null) : "",
+      port.sfp ? kv("Optical Rx / Tx", `${port.sfp.rx != null ? Number(port.sfp.rx).toFixed(1) : "-"} / ${port.sfp.tx != null ? Number(port.sfp.tx).toFixed(1) : "-"} dBm`, port.sfp.rx != null && port.sfp.rx <= -20 ? "#ff5252" : null) : "",
       port.vd ? kv("Today", `\u2193 ${fmtBytes(port.vd[0])}  \u2191 ${fmtBytes(port.vd[1])}`) : "",
       kv("Utilization", util),
       kv("Errors in/out", `${port.ie} / ${port.oe}`, port.ie || port.oe ? "#ffb300" : null),

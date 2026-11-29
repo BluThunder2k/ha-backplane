@@ -18,7 +18,9 @@ from homeassistant.const import (
     EntityCategory,
     UnitOfDataRate,
     UnitOfInformation,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     UnitOfPower,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -139,6 +141,9 @@ async def async_setup_entry(
     for port in data.get("ports", []):
         for kind in ("rx", "tx", "util"):
             entities.append(BackplanePortSensor(coordinator, port["i"], port["n"], kind))
+        if "sfp" in port:
+            for kind in ("t", "tx", "rx"):
+                entities.append(BackplaneSfpSensor(coordinator, port["i"], port["n"], kind))
     async_add_entities(entities)
 
 
@@ -267,3 +272,31 @@ class BackplanePortSensor(BackplaneEntity, SensorEntity):
         if self._kind == "util":
             return port.get("u", 0.0) if port["up"] else 0.0
         return _mbit(port["in"] if self._kind == "rx" else port["out"])
+
+
+class BackplaneSfpSensor(BackplaneEntity, SensorEntity):
+    """Transceiver temperature and optical levels of one SFP port."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator: BackplaneCoordinator, index: int, name: str, kind: str) -> None:
+        super().__init__(coordinator, f"port_{index}_sfp_{kind}")
+        self._index = index
+        self._kind = kind
+        self._attr_translation_key = {"t": "sfp_temp", "tx": "sfp_tx", "rx": "sfp_rx"}[kind]
+        self._attr_translation_placeholders = {"port": name}
+        if kind == "t":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+            self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+        else:
+            self._attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
+            self._attr_native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+
+    @property
+    def native_value(self) -> float | None:
+        for port in (self.coordinator.data or {}).get("ports", []):
+            if port["i"] == self._index:
+                return (port.get("sfp") or {}).get(self._kind)
+        return None

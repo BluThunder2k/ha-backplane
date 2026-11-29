@@ -30,6 +30,25 @@
           "priv_protocol": "Privacy protocol (v3)",
           "priv_password": "Privacy password (v3, empty = auth password)"
         }
+      },
+      "discovery_confirm": {
+        "title": "Switch found",
+        "description": "**{name}** ({host}) was found as an LLDP neighbour of {via}. Add it to Backplane with the same SNMP credentials?"
+      },
+      "discovery_credentials": {
+        "title": "SNMP access for {name}",
+        "description": "The credentials of the neighbouring switch did not work for {name}. Enter the SNMP settings for this device.",
+        "data": {
+          "host": "Host / IP address",
+          "port": "SNMP port",
+          "snmp_version": "SNMP version",
+          "community": "Community (v2c)",
+          "v3_user": "User (v3)",
+          "auth_protocol": "Auth protocol (v3)",
+          "auth_password": "Auth password (v3)",
+          "priv_protocol": "Privacy protocol (v3)",
+          "priv_password": "Privacy password (v3, empty = auth password)"
+        }
       }
     },
     "error": {
@@ -41,7 +60,8 @@
     "abort": {
       "already_configured": "This switch is already configured.",
       "reconfigure_successful": "Connection updated."
-    }
+    },
+    "flow_title": "{name}"
   },
   "options": {
     "step": {
@@ -102,6 +122,15 @@
       },
       "volume_today_out": {
         "name": "Volume today out"
+      },
+      "sfp_temp": {
+        "name": "Port {port} SFP temperature"
+      },
+      "sfp_tx": {
+        "name": "Port {port} SFP transmit power"
+      },
+      "sfp_rx": {
+        "name": "Port {port} SFP receive power"
       }
     },
     "binary_sensor": {

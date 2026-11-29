@@ -139,3 +139,23 @@ def test_report_shows_day_volume():
     data["system"].update(host="10.0.0.2", model="m", firmware="f")
     html, _ = health.render_report([data])
     assert "Today" in html and "4.50 GB" in html
+
+
+def test_lldp_management_address_and_transceiver_values():
+    mibs = importlib.import_module("backplane.mibs")
+    assert mibs.lldp_ipv4((0, 23, 1, 1, 4, 10, 0, 0, 3)) == "10.0.0.3"
+    assert mibs.lldp_ipv4((0, 23, 1, 2, 16) + (0,) * 16) is None
+    assert mibs.xcvr_value(-5840) == -5.84
+    assert mibs.xcvr_value(49120) == 49.12
+    assert mibs.xcvr_value(-99999999) is None
+    assert mibs.xcvr_value(None) is None
+
+
+def test_sfp_health_findings():
+    data = _base(ports=[
+        _port("25", sfp={"type": "1000SX", "t": 72.0, "tx": -5.0, "rx": -23.5}),
+        _port("26", sfp={"type": "1000SX", "t": 40.0, "tx": -5.0, "rx": -6.0}),
+        _port("27", up=False, sfp={"type": "1000SX", "t": 30.0, "tx": None, "rx": None}),
+    ])
+    found = {(f["code"], f["port"]) for f in health.evaluate(data)["findings"]}
+    assert found == {("sfp_rx_low", "25"), ("sfp_hot", "25")}

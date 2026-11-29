@@ -26,6 +26,8 @@ UTIL_WARN_PCT = 95
 BCAST_WARN_PPS = 1000
 BCAST_CRIT_PPS = 5000
 STP_TC_WARN_PER_H = 3
+SFP_RX_WARN_DBM = -20.0
+SFP_TEMP_WARN_C = 70.0
 
 
 def _finding(level: str, code: str, message: str, port: str | None = None) -> dict[str, Any]:
@@ -82,6 +84,11 @@ def evaluate(data: dict[str, Any]) -> dict[str, Any]:
                 findings.append(_finding(WARNING, "port_saturated", f"Port {name} saturated ({util:.0f} % of link speed)", name))
             elif util >= UTIL_INFO_PCT:
                 findings.append(_finding(INFO, "port_busy", f"Port {name} busy ({util:.0f} % of link speed)", name))
+        sfp = port.get("sfp") or {}
+        if port.get("up") and isinstance(sfp.get("rx"), (int, float)) and sfp["rx"] <= SFP_RX_WARN_DBM:
+            findings.append(_finding(WARNING, "sfp_rx_low", f"Port {name}: low optical receive level ({sfp['rx']:.1f} dBm) - check fibre and connectors", name))
+        if isinstance(sfp.get("t"), (int, float)) and sfp["t"] >= SFP_TEMP_WARN_C:
+            findings.append(_finding(WARNING, "sfp_hot", f"Port {name}: transceiver at {sfp['t']:.0f} \u00b0C", name))
         bcast = port.get("bc")
         if isinstance(bcast, int):
             if bcast >= BCAST_CRIT_PPS:

@@ -14,7 +14,10 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY
+from homeassistant.const import CONF_NAME
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import discovery_flow
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -65,7 +68,15 @@ from .const import (
     IF_TYPE,
     IFTYPE_ETHERNET,
     IFTYPE_LAG,
+    HP_XCVR_RX_POWER,
+    HP_XCVR_TEMP,
+    HP_XCVR_TX_POWER,
+    HP_XCVR_TYPE,
+    LLDP_CAP_BRIDGE,
+    LLDP_CAP_ROUTER,
     LLDP_LOC_PORT_ID,
+    LLDP_REM_CAP_ENABLED,
+    LLDP_REM_MAN_ADDR_IF,
     LLDP_REM_PORT_DESC,
     LLDP_REM_PORT_ID,
     LLDP_REM_SYS_DESC,
@@ -83,6 +94,7 @@ from .const import (
 )
 from .config_flow import build_client
 from .health import evaluate
+from .mibs import lldp_ipv4, xcvr_value
 from .snmp import Oid, SnmpClient, SnmpError, SnmpTimeout
 from .vendors import detect_vendor
 
@@ -172,6 +184,7 @@ class StaticInfo:
     ports: dict[int, dict[str, Any]] = field(default_factory=dict)
     lag_members: dict[int, list[int]] = field(default_factory=dict)
     neighbors: dict[int, dict[str, str]] = field(default_factory=dict)
+    transceivers: dict[int, str] = field(default_factory=dict)
     vlans: dict[int, str] = field(default_factory=dict)
     pvid: dict[int, int] = field(default_factory=dict)
     sensors: dict[int, str] = field(default_factory=dict)
@@ -362,6 +375,12 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rem_port = await client.walk(LLDP_REM_PORT_ID)
         rem_pdesc = await client.walk(LLDP_REM_PORT_DESC)
         rem_desc = await client.walk(LLDP_REM_SYS_DESC)
+        rem_caps = await client.walk(LLDP_REM_CAP_ENABLED)
+        rem_addr: dict[tuple[int, ...], str] = {}
+        for suffix in await client.walk(LLDP_REM_MAN_ADDR_IF):
+            ip = lldp_ipv4(suffix)
+            if ip:
+                rem_addr.setdefault(suffix[:3], ip)
         for suffix in set(rem_name) | set(rem_port):
             if len(suffix) < 3:
                 continue
@@ -375,6 +394,20 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 or _printable(rem_port.get(suffix)),
                 "descr": _text(rem_desc.get(suffix))[:120],
             }
+            ip = rem_addr.get(suffix[:3])
+            if ip:
+                info.neighbors[if_index]["ip"] = ip
+            caps = rem_caps.get(suffix)
+            if isinstance(caps, bytes) and caps:
+                info.neighbors[if_index]["switch"] = bool(
+                    caps[0] & (LLDP_CAP_BRIDGE | LLDP_CAP_ROUTER)
+                )
+
+        # pluggable transceivers (HP/Aruba ProVision)
+        if info.is_hp:
+            for suffix, value in (await client.walk(HP_XCVR_TYPE)).items():
+                if suffix and suffix[0] in info.ports:
+                    info.transceivers[suffix[0]] = _text(value) or "SFP"
 
         # EtherLike-MIB (duplex, FCS) - probe on the first ethernet port
         first_eth = next((i for i, p in info.ports.items() if p["kind"] == "eth"), None)
@@ -413,6 +446,28 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             info.has_poe,
         )
         return info
+
+    def _offer_neighbours(self, info: StaticInfo) -> None:
+        """Suggest LLDP neighbours that are switches/routers and not set up yet."""
+        known = {
+            entry.data.get(CONF_HOST)
+            for entry in self.hass.config_entries.async_entries(DOMAIN, include_ignore=True, include_disabled=True)
+        }
+        for neighbour in info.neighbors.values():
+            ip = neighbour.get("ip")
+            if not ip or ip in known or ip == self.host or not neighbour.get("switch"):
+                continue
+            known.add(ip)
+            discovery_flow.async_create_flow(
+                self.hass,
+                DOMAIN,
+                context={"source": SOURCE_INTEGRATION_DISCOVERY},
+                data={
+                    CONF_HOST: ip,
+                    CONF_NAME: neighbour.get("name") or ip,
+                    "source_entry": self.config_entry.entry_id,
+                },
+            )
 
     async def async_restart_poe(self, index: int) -> None:
         """Power-cycle PoE on one port (needs SNMP write access)."""
@@ -505,6 +560,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self.static is None or now_mono - self._static_ts > DISCOVERY_INTERVAL:
                 self.static = await self._discover()
                 self._static_ts = now_mono
+                self._offer_neighbours(self.static)
             if now_mono - self._fdb_ts > FDB_INTERVAL:
                 try:
                     await self._refresh_fdb(self.static)
@@ -544,6 +600,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             oids += [IF_HC_IN_BCAST + (i,) for i in eth]
         if info.has_stp:
             oids += [STP_TOP_CHANGES, STP_TIME_SINCE_TC]
+        for index in info.transceivers:
+            oids += [HP_XCVR_TEMP + (index,), HP_XCVR_TX_POWER + (index,), HP_XCVR_RX_POWER + (index,)]
         if info.has_poe:
             oids += [PETH_MAIN_POWER, PETH_MAIN_STATUS, PETH_MAIN_CONSUMPTION]
             oids += [PETH_PORT_DETECTION + (i,) for i in eth]
@@ -680,6 +738,13 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ]
             if index in info.neighbors:
                 port["nb"] = info.neighbors[index]
+            if index in info.transceivers:
+                port["sfp"] = {
+                    "type": info.transceivers[index],
+                    "t": xcvr_value(values.get(HP_XCVR_TEMP + (index,))),
+                    "tx": xcvr_value(values.get(HP_XCVR_TX_POWER + (index,))),
+                    "rx": xcvr_value(values.get(HP_XCVR_RX_POWER + (index,))),
+                }
             if meta["kind"] == "eth":
                 eth_count += 1
                 if is_up:

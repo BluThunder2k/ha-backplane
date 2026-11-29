@@ -133,3 +133,19 @@ UTIL_WARN_PCT = 80
 # PoE port control (POWER-ETHERNET-MIB pethPsePortAdminEnable, group 1)
 PETH_PORT_ADMIN = (1, 3, 6, 1, 2, 1, 105, 1, 1, 1, 3, 1)
 POE_RESTART_OFF_SECONDS = 5
+
+# LLDP management address and capabilities (for discovery of neighbour switches)
+LLDP_REM_MAN_ADDR_IF = (1, 0, 8802, 1, 1, 2, 1, 4, 2, 1, 3)
+LLDP_REM_CAP_ENABLED = (1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 12)
+LLDP_CAP_BRIDGE = 0x20
+LLDP_CAP_ROUTER = 0x08
+
+# HP-ICF-TRANSCEIVER-MIB hpicfXcvrInfoTable (indexed by ifIndex)
+HP_XCVR = (1, 3, 6, 1, 4, 1, 11, 2, 14, 11, 5, 1, 82, 1, 1, 1, 1)
+HP_XCVR_TYPE = HP_XCVR + (5,)
+HP_XCVR_TEMP = HP_XCVR + (11,)  # thousandths of degrees Celsius
+HP_XCVR_TX_POWER = HP_XCVR + (14,)  # thousandths of dBm
+HP_XCVR_RX_POWER = HP_XCVR + (15,)  # thousandths of dBm
+XCVR_NO_LIGHT = -99999999
+SFP_RX_WARN_DBM = -20.0
+SFP_TEMP_WARN_C = 70.0

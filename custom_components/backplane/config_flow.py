@@ -209,6 +209,79 @@ class BackplaneConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    # ------------------------------------------------ LLDP discovery
+
+    async def async_step_integration_discovery(
+        self, discovery_info: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """A configured switch saw this device as an LLDP neighbour."""
+        host = discovery_info[CONF_HOST]
+        await self.async_set_unique_id(f"{host}:{DEFAULT_PORT}")
+        self._abort_if_unique_id_configured()
+        name = discovery_info.get(CONF_NAME) or host
+        source = self.hass.config_entries.async_get_entry(discovery_info.get("source_entry", ""))
+        data = dict(source.data) if source is not None else {}
+        data.update({CONF_HOST: host, CONF_PORT: DEFAULT_PORT})
+        self._discovered = {"name": name, "via": source.title if source else "", "data": data}
+        self.context["title_placeholders"] = {"name": name}
+        return await self.async_step_discovery_confirm()
+
+    async def async_step_discovery_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Try the neighbour's credentials; ask only if they do not work."""
+        found = self._discovered
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            info, errors = await _validate(found["data"])
+            if info is not None:
+                return self.async_create_entry(
+                    title=info["name"] or found["name"],
+                    data=found["data"],
+                    options={CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL},
+                )
+            return await self.async_step_discovery_credentials()
+        return self.async_show_form(
+            step_id="discovery_confirm",
+            description_placeholders={
+                "name": found["name"],
+                "host": found["data"][CONF_HOST],
+                "via": found["via"],
+            },
+            errors=errors,
+        )
+
+    async def async_step_discovery_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The copied credentials did not work - enter them for this device."""
+        found = self._discovered
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data, errors = _clean({**user_input, CONF_HOST: found["data"][CONF_HOST]})
+            if not errors:
+                info, errors = await _validate(data)
+                if info is not None:
+                    return self.async_create_entry(
+                        title=info["name"] or found["name"],
+                        data=data,
+                        options={CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL},
+                    )
+        defaults = {
+            CONF_HOST: found["data"][CONF_HOST],
+            CONF_PORT: found["data"].get(CONF_PORT, DEFAULT_PORT),
+            CONF_SNMP_VERSION: found["data"].get(CONF_SNMP_VERSION, "v2c"),
+            CONF_V3_USER: found["data"].get(CONF_V3_USER, ""),
+            CONF_AUTH_PROTOCOL: found["data"].get(CONF_AUTH_PROTOCOL, "sha"),
+            CONF_PRIV_PROTOCOL: found["data"].get(CONF_PRIV_PROTOCOL, "aes"),
+        }
+        return self.async_show_form(
+            step_id="discovery_credentials",
+            data_schema=_schema(user_input or defaults, False),
+            description_placeholders={"name": found["name"]},
+            errors=errors,
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry) -> OptionsFlow:
