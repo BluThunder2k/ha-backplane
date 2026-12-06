@@ -88,6 +88,7 @@ from .const import (
     LLDP_REM_PORT_ID,
     LLDP_REM_SYS_DESC,
     LLDP_REM_SYS_NAME,
+    MIKROTIK_OPTICAL,
     PETH_DETECTION_STATES,
     PETH_MAIN_CONSUMPTION,
     PETH_MAIN_POWER,
@@ -101,7 +102,7 @@ from .const import (
 )
 from .config_flow import build_client
 from .health import evaluate
-from .mibs import lldp_ipv4, uptime_seconds, vlan_membership, xcvr_value
+from .mibs import MikrotikOptic, lldp_ipv4, mikrotik_optics, uptime_seconds, vlan_membership, xcvr_value
 from .reach import Reachability, find_new_macs, remember_macs
 from .snmp import Oid, SnmpClient, SnmpError, SnmpTimeout
 from .vendors import detect_vendor
@@ -193,6 +194,7 @@ class StaticInfo:
     lag_members: dict[int, list[int]] = field(default_factory=dict)
     neighbors: dict[int, dict[str, str]] = field(default_factory=dict)
     transceivers: dict[int, str] = field(default_factory=dict)
+    mikrotik_optics: dict[int, MikrotikOptic] = field(default_factory=dict)
     vlans: dict[int, str] = field(default_factory=dict)
     pvid: dict[int, int] = field(default_factory=dict)
     vlan_ports: dict[int, dict[str, list[int]]] = field(default_factory=dict)
@@ -468,6 +470,13 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for suffix, value in (await client.walk(HP_XCVR_TYPE)).items():
                 if suffix and suffix[0] in info.ports:
                     info.transceivers[suffix[0]] = _text(value) or "SFP"
+        elif vendor == "MikroTik":
+            try:
+                optical_table = await client.walk(MIKROTIK_OPTICAL, max_repetitions=8)
+            except (SnmpError, OSError) as err:
+                _LOGGER.debug("MikroTik optical table not readable on %s: %s", self.host, err)
+            else:
+                info.mikrotik_optics = mikrotik_optics(optical_table, name_to_index)
 
         # EtherLike-MIB (duplex, FCS) - probe on the first ethernet port
         first_eth = next((i for i, p in info.ports.items() if p["kind"] == "eth"), None)
@@ -738,6 +747,15 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if SYS_UPTIME not in values:
             raise SnmpError("sysUpTime missing")
 
+        optical_values: dict[Oid, Any] = {}
+        if info.mikrotik_optics:
+            try:
+                optical_values = await client.get(
+                    oid for optic in info.mikrotik_optics.values() for oid in optic.poll_oids()
+                )
+            except (SnmpError, OSError) as err:
+                _LOGGER.debug("MikroTik optical readings not readable on %s: %s", self.host, err)
+
         now = time.time()
         uptime_s = uptime_seconds(values[SYS_UPTIME], values.get(HR_SYSTEM_UPTIME)) or 0.0
         boot = now - uptime_s
@@ -863,6 +881,10 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "tx": xcvr_value(values.get(HP_XCVR_TX_POWER + (index,))),
                     "rx": xcvr_value(values.get(HP_XCVR_RX_POWER + (index,))),
                 }
+            elif index in info.mikrotik_optics and optical_values:
+                optic = info.mikrotik_optics[index].readings(optical_values)
+                if optic is not None:
+                    port["sfp"] = optic
             if meta["kind"] == "eth":
                 eth_count += 1
                 if is_up:

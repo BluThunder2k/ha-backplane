@@ -159,3 +159,41 @@ def test_sfp_health_findings():
     ])
     found = {(f["code"], f["port"]) for f in health.evaluate(data)["findings"]}
     assert found == {("sfp_rx_low", "25"), ("sfp_hot", "25")}
+
+
+def test_mikrotik_optics_map_names_and_scale_live_readings():
+    mibs = importlib.import_module("backplane.mibs")
+    const = importlib.import_module("backplane.const")
+    table = {
+        (2, 5): b"sfp-sfpplus1\x00",
+        (5, 5): 1310,
+        (6, 5): 40,
+        (9, 5): -4879,
+        (10, 5): -5673,
+        (13, 5): 1,
+        (14, 5): b"S+31DLC10D ",
+        (2, 6): b"sfp-sfpplus2",
+        (6, 6): 0,
+        (13, 6): 0,
+        (2, 7): b"unmonitored",
+        (6, 7): 40,
+    }
+    optics = mibs.mikrotik_optics(table, {"sfp-sfpplus1": 101, "sfp-sfpplus2": 102})
+    assert set(optics) == {101}
+    optic = optics[101]
+    base = const.MIKROTIK_OPTICAL
+    values = {base + k: v for k, v in table.items()}
+    assert optic.poll_oids() == [base + (column, 5) for column in (6, 9, 10, 13)]
+    assert optic.readings(values) == {"type": "S+31DLC10D", "t": 40, "tx": -4.88, "rx": -5.67}
+    assert optic.readings({**values, base + (13, 5): 0}) is None
+
+
+def test_mikrotik_optics_handle_copper_and_missing_columns():
+    mibs = importlib.import_module("backplane.mibs")
+    const = importlib.import_module("backplane.const")
+    table = {(2, 4): b"sfp1", (5, 4): 0, (6, 4): 51, (9, 4): 0}
+    optic = mibs.mikrotik_optics(table, {"sfp1": 4})[4]
+    base = const.MIKROTIK_OPTICAL
+    assert optic.poll_oids() == [base + (6, 4), base + (9, 4)]
+    values = {base + k: v for k, v in table.items()}
+    assert optic.readings(values) == {"type": "SFP", "t": 51, "tx": None, "rx": None}

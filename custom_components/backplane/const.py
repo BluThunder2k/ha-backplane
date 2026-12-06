@@ -156,6 +156,7 @@ HP_XCVR_TYPE = HP_XCVR + (5,)
 HP_XCVR_TEMP = HP_XCVR + (11,)  # thousandths of degrees Celsius
 HP_XCVR_TX_POWER = HP_XCVR + (14,)  # thousandths of dBm
 HP_XCVR_RX_POWER = HP_XCVR + (15,)  # thousandths of dBm
+MIKROTIK_OPTICAL = (1, 3, 6, 1, 4, 1, 14988, 1, 1, 19, 1, 1)
 XCVR_NO_LIGHT = -99999999
 SFP_RX_WARN_DBM = -20.0
 SFP_TEMP_WARN_C = 70.0
