@@ -39,6 +39,9 @@
 - **Hardware health** - power supply / fan status (HP/Aruba ProCurve)
 - **Traffic chart** - last 60 minutes of switched traffic, seeded from the recorder
 - **Port details** - tap a port: speed, in/out, utilisation, errors, VLAN, PoE, trunk, neighbour
+- **VLAN view** - one tap colours every port by its VLAN (PVID), tagged VLANs appear as dots, the legend shows the VLAN names (Q-BRIDGE-MIB, trunk members inherit the VLANs of their trunk)
+- **Reachability** - a connectivity entity per device with last contact and the outages of the last 24 h; when a device stops answering the card shows a clear OFFLINE panel over the last known state and the health report lists every outage
+- **New device alerts** - `backplane_new_device` fires when an unknown MAC address shows up on an edge port (port, MAC, vendor, IP, Home Assistant name); uplinks and trunks are ignored, known addresses survive restarts, can be switched off in the options
 - **Phone friendly** - one chassis with stacked port banks on narrow screens
 - **Vendor badges** - 30+ vendors detected automatically, own logos per device possible
 - **SNMP v2c and v3** - own async SNMP client (GET/GETBULK, USM with MD5/SHA/SHA-256 and AES-128/DES). No pysnmp, no blocking MIB loading, small UDP packets that also work over VPN tunnels
@@ -47,7 +50,7 @@
 
 Tested with HP J9773A 2530-24G-PoEP (YA.16.11) and an OpenWrt router (Xiaomi AX3000T, net-snmp). Any device with IF-MIB works; PoE, LLDP and Q-BRIDGE data are used when the device provides them.
 
-- **Routers / OpenWrt** - bridges, Wi-Fi, VPN and VLAN sub-interfaces are hidden automatically, the WAN port is highlighted and small devices get a single-row panel. CPU comes from HOST-RESOURCES-MIB.
+- **Routers / OpenWrt** - bridges, Wi-Fi, VPN and VLAN sub-interfaces are hidden automatically, the WAN port is highlighted and small devices get a single-row panel. CPU and uptime come from HOST-RESOURCES-MIB, so restarting `snmpd` is not mistaken for a reboot.
 
 <p align="center">
   <img src="images/card-phone.jpg" alt="Switch on a phone" width="300">
@@ -146,6 +149,7 @@ Options: polling interval (default 30 s, 10-600 s), port events on/off and an op
 | `sensor.<switch>_poe_power` / `_poe_budget` | PoE consumption and budget |
 | `sensor.<switch>_last_boot` | Boot time |
 | `sensor.<switch>_health` | Health score 0-100, attributes `grade`, `findings` |
+| `binary_sensor.<switch>_connectivity` | On while the device answers SNMP; attributes `last_seen`, `since`, `outages_24h`, `downtime_24h_min`, `outages` |
 | `binary_sensor.<switch>_health_problem` | On when there is a warning or critical finding |
 | `binary_sensor.<switch>_power_supply` / `_fan` | Hardware problem (HP/Aruba) |
 | `binary_sensor.<switch>_port_<n>_link` | Link state per port with speed, traffic, devices (disabled by default) |
@@ -167,6 +171,40 @@ triggers:
       device: core-switch
       port: "14"
       event: link_down
+```
+
+### New devices
+
+`backplane_new_device` with `device`, `host`, `port`, `mac`, `vendor`, `name`, `ip` fires once for every MAC address that appears on an edge port for the first time. The first MAC table read after setup only learns the addresses that are already there. Ports that carry an LLDP switch neighbour, trunk members and uplinks with more than 8 addresses are skipped. Turn it off under *Configure* if you do not need it.
+
+```yaml
+alias: New device on the network
+triggers:
+  - trigger: event
+    event_type: backplane_new_device
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      title: New device on {{ trigger.event.data.device }}
+      message: >-
+        Port {{ trigger.event.data.port }}:
+        {{ trigger.event.data.name or trigger.event.data.vendor or 'unknown' }}
+        ({{ trigger.event.data.mac }}{{ ', ' ~ trigger.event.data.ip if trigger.event.data.ip else '' }})
+```
+
+### Outages
+
+```yaml
+alias: Switch offline
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.core_switch_connectivity
+    to: "off"
+    for: "00:02:00"
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      message: Core switch does not answer SNMP any more
 ```
 
 ## Health report
@@ -220,6 +258,14 @@ entities:
 | `entity` / `entities` | one or more `sensor.*_backplane` entities |
 | `sfp_ports` | number of SFP ports at the end (auto: 4 for 28/52-port switches) |
 | `topology` | `false` hides the link diagram between devices |
+
+Tap the **VLAN** chip in the header to colour the ports by VLAN. Untagged ports show their VLAN ID, tagged VLANs are drawn as dots under the port:
+
+<p align="center"><img src="images/vlan-view.jpg" alt="VLAN view" width="900"></p>
+
+When a device stops answering, the card switches to an OFFLINE panel with the time of the outage and the last contact, and dims the last known front panel:
+
+<p align="center"><img src="images/offline.jpg" alt="Device offline" width="900"></p>
 
 The card has a visual editor (device picker):
 

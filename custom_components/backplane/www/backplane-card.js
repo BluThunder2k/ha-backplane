@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.8.0";
+const BP_VERSION = "0.9.0";
 
 const SPEED_COLORS = [
   [10000, "#00e5ff"],
@@ -14,6 +14,18 @@ const LAG_COLORS = ["#b388ff", "#69f0ae", "#ff80ab", "#40c4ff"];
 const IN_COLOR = "#ffd700";
 const GRADE_COLORS = { healthy: "#69f0ae", warning: "#ffb300", critical: "#ff5252" };
 const LEVEL_COLORS = { critical: "#ff5252", warning: "#ffb300", info: "#40c4ff" };
+const VLAN_COLORS = ["#40c4ff", "#69f0ae", "#ffd740", "#ff80ab", "#b388ff", "#ff9e80", "#84ffff", "#ccff90", "#ea80fc", "#ffab40", "#80d8ff", "#f4ff81"];
+
+const fmtDur = (seconds) => {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+};
+
+const isOffline = (state) =>
+  !state || state.state === "unavailable" || !!(state.attributes.conn && state.attributes.conn.online === false);
 
 const macName = (m) => m.n || (m.v && m.v !== "random / virtual" ? m.v : "");
 const portLabel = (p) =>
@@ -159,6 +171,15 @@ const STYLE = `
   .fd i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 8px; }
   .fd span { overflow: hidden; text-overflow: ellipsis; }
   .unavail { padding: 16px; text-align: center; opacity: .7; }
+  .offline { margin-top: 10px; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid #ff5252; background: rgba(255,82,82,0.12); box-shadow: 0 0 10px rgba(255,82,82,0.35); }
+  .offline .big { font-size: 15px; font-weight: 800; letter-spacing: 1.5px; color: #ff5252; text-shadow: 0 0 6px rgba(255,82,82,.6); }
+  .offline .txt { font-size: 12px; line-height: 1.45; color: #ffcdd2; }
+  .offline .dot { width: 12px; height: 12px; border-radius: 50%; background: #ff5252; box-shadow: 0 0 10px #ff5252; flex: 0 0 12px; animation: bp-pulse 1.4s ease-in-out infinite; }
+  @keyframes bp-pulse { 50% { opacity: .35; } }
+  .dim { opacity: .35; filter: grayscale(.8); }
+  .chip.tog { cursor: pointer; }
+  .chip.tog.on { background: rgba(64,196,255,0.18); border-color: #40c4ff; color: #b3e5fc; }
+  .chip.tog.on b { color: #40c4ff; }
 `;
 
 const fmtAgo = (seconds) => {
@@ -184,6 +205,8 @@ class BackplaneCard extends HTMLElement {
   constructor() {
     super();
     this._selected = {};
+    this._vlanView = {};
+    this._vctx = null;
     this._history = {};
     this._seeded = {};
     this._portHistory = {};
@@ -326,10 +349,12 @@ class BackplaneCard extends HTMLElement {
   // ---------------------------------------------------------------- events
 
   _onClick(ev) {
-    const target = ev.composedPath().find((el) => el.dataset && (el.dataset.port || el.dataset.close));
+    const target = ev.composedPath().find((el) => el.dataset && (el.dataset.port || el.dataset.close || el.dataset.vlan));
     if (!target) return;
     const entity = target.dataset.entity;
-    if (target.dataset.close) {
+    if (target.dataset.vlan) {
+      this._vlanView[entity] = !this._vlanView[entity];
+    } else if (target.dataset.close) {
       delete this._selected[entity];
     } else {
       const port = Number(target.dataset.port);
@@ -361,7 +386,7 @@ class BackplaneCard extends HTMLElement {
       const aliases = [item.name, attrs.system && attrs.system.name]
         .filter(Boolean)
         .map((n) => String(n).toLowerCase());
-      return { item, attrs, name: this._deviceName(item), aliases, up: state && state.state !== "unavailable" };
+      return { item, attrs, name: this._deviceName(item), aliases, up: !isOffline(state) };
     });
     const links = [];
     const seen = new Set();
@@ -421,7 +446,8 @@ class BackplaneCard extends HTMLElement {
     if (!sys || !a.ports) {
       return `<div class="sw unavail">${esc(state.attributes.friendly_name || item.entity)}: waiting for data</div>`;
     }
-    const offline = state.state === "unavailable";
+    const offline = isOffline(state);
+    const conn = a.conn || {};
     const names = item.port_names || {};
     const ports = a.ports.map(normPort).map((p) => (names[p.n] ? { ...p, a: String(names[p.n]) } : p));
     const eth = ports.filter((p) => p.k === "eth");
@@ -435,7 +461,23 @@ class BackplaneCard extends HTMLElement {
     const totals = a.totals || {};
     const badSensors = (a.sensors || []).filter((s) => s.status === "bad" || s.status === "warning");
 
-    const chips = [
+    // VLAN view: colours per PVID, tagged VLANs as dots
+    const vids = [...new Set(ports.flatMap((p) => [p.vlan, ...(p.tag || [])]).filter((v) => v != null))].sort((x, y) => x - y);
+    const hasVlans = vids.length > 1 || ports.some((p) => p.tag && p.tag.length);
+    const vlanOn = hasVlans && !!this._vlanView[item.entity];
+    const vlanColor = {};
+    vids.forEach((v, i) => (vlanColor[v] = VLAN_COLORS[i % VLAN_COLORS.length]));
+    this._vctx = vlanOn ? { color: vlanColor } : null;
+    const vlanChip = hasVlans
+      ? `<span class="chip tog ${vlanOn ? "on" : ""}" data-vlan="1" data-entity="${esc(item.entity)}">VLAN <b>${vlanOn ? "on" : vids.length}</b></span>`
+      : "";
+
+    const chips = offline
+      ? [
+          `<span class="chip bad">Offline <b style="color:#ff8a80">${esc(fmtDur(conn.down_now))}</b></span>`,
+          a.health ? `<span class="chip bad">Health <b style="color:#ff8a80">${esc(a.health.score)}</b></span>` : "",
+        ].join("")
+      : [
       `<span class="chip">Up <b>${esc(fmtUptime(sys.uptime))}</b></span>`,
       sys.cpu != null ? `<span class="chip">CPU <b>${esc(sys.cpu)}%</b></span>` : "",
       `<span class="chip">Ports <b>${esc(totals.up)}/${esc(totals.total)}</b></span>`,
@@ -446,6 +488,8 @@ class BackplaneCard extends HTMLElement {
       poe ? `<span class="chip">PoE <b>${esc(poe.used)}/${esc(poe.budget)} W</b></span>` : "",
       a.health ? `<span class="chip ${a.health.grade === "critical" ? "bad" : ""}">Health <b style="color:${GRADE_COLORS[a.health.grade]}">${esc(a.health.score)}</b></span>` : "",
       ...badSensors.map((s) => `<span class="chip bad">${esc(s.name)}: ${esc(s.status)}</span>`),
+      conn.outages_24h ? `<span class="chip ${conn.down_24h >= 300 ? "bad" : ""}">Outages 24 h <b>${esc(conn.outages_24h)}</b></span>` : "",
+      vlanChip,
     ].join("");
 
     const selected = this._selected[item.entity];
@@ -454,7 +498,15 @@ class BackplaneCard extends HTMLElement {
       ? this._renderStacked(item, sys, eth, lagColor, selected, a.sensors || [], poe)
       : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, this._narrow ? 3 : 0);
 
-    const legend = [
+    const legend = vlanOn
+      ? [
+          ...vids.map((v) => {
+            const name = (sys.vlans || {})[String(v)];
+            return `<span class="lg"><i style="background:${vlanColor[v]}"></i>VLAN ${esc(v)}${name && name !== `VLAN${v}` && name !== String(v) ? ` &middot; ${esc(name)}` : ""}</span>`;
+          }),
+          `<span class="lg"><i style="background:transparent;border:1px solid #bbb;border-radius:50%"></i>dots = tagged</span>`,
+        ].join("")
+      : [
       ...lags.map(
         (lag) =>
           `<span class="lg"><i style="background:${lagColor[lag.n]}"></i>${esc(lag.n)} &middot; ${esc(
@@ -501,12 +553,22 @@ class BackplaneCard extends HTMLElement {
           </div>
           <div class="chips">${chips}</div>
         </div>
-        <div class="panel">${svg}</div>
-        <div class="legend">${legend}</div>
-        <div class="row">${this._renderHealth(a.health, a.stp)}${traffic}${poeBox}</div>
-        <div class="row">${detail}</div>
-        ${offline ? `<div class="warn">Switch not reachable - showing last known state.</div>` : ""}
+        ${offline ? this._renderOffline(conn) : ""}
+        <div class="panel ${offline ? "dim" : ""}">${svg}</div>
+        <div class="legend ${offline ? "dim" : ""}">${legend}</div>
+        <div class="row">${this._renderHealth(a.health, a.stp, conn)}${offline ? "" : traffic}${offline ? "" : poeBox}</div>
+        ${offline ? "" : `<div class="row">${detail}</div>`}
       </div>`;
+  }
+
+  _renderOffline(conn) {
+    const lastSeen = conn.last_seen ? `${fmtAgo(Date.now() / 1000 - conn.last_seen)} ago` : "never";
+    const since = conn.since ? new Date(conn.since * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "-";
+    const extra = conn.outages_24h > 1 ? ` &middot; ${esc(conn.outages_24h)} outages in 24 h (${esc(fmtDur(conn.down_24h))})` : "";
+    return `<div class="offline"><span class="dot"></span><div>
+      <div class="big">OFFLINE</div>
+      <div class="txt">No SNMP answer since ${esc(since)} (${esc(fmtDur(conn.down_now))}) &middot; last data ${esc(lastSeen)}${extra}<br>The panel below shows the last known state.</div>
+    </div></div>`;
   }
 
   _layout(item, eth) {
@@ -666,6 +728,7 @@ class BackplaneCard extends HTMLElement {
         up ? `in ${fmtRate(port.in)} / out ${fmtRate(port.out)}` : "",
         port.pw ? `PoE ${port.pw} W` : poeOn ? "PoE on" : "",
         port.lag ? `trunk ${port.lag}` : "",
+        port.vlan != null ? `VLAN ${port.vlan}${port.tag && port.tag.length ? ` + tagged ${port.tag.join(", ")}` : ""}` : "",
         port.nb ? `LLDP: ${port.nb.name || ""} ${port.nb.port ? `(${port.nb.port})` : ""}` : "",
       ]
         .filter(Boolean)
@@ -692,6 +755,19 @@ class BackplaneCard extends HTMLElement {
       const ring = lag
         ? `<rect x="-3.5" y="-3.5" width="${PW + 7}" height="${PH + 7}" rx="6" fill="none" stroke="${lag}" stroke-width="1.6" stroke-dasharray="4 3"/>`
         : "";
+      const vctx = this._vctx;
+      let vlanFill = "";
+      if (vctx) {
+        const vc = port.vlan != null ? vctx.color[port.vlan] : null;
+        vlanFill = vc
+          ? `<rect x="2" y="2" width="${PW - 4}" height="${PH - 4}" rx="3" fill="${vc}" opacity="${up ? 0.38 : 0.18}" stroke="${vc}" stroke-width="1.6"/>`
+          : "";
+        (port.tag || []).slice(0, 5).forEach((v, k) => {
+          const tc = vctx.color[v] || "#bbb";
+          vlanFill += `<circle cx="${7 + k * 7.5}" cy="${bottom ? -4 : PH + 5}" r="2.8" fill="${tc}" stroke="#000" stroke-width=".6"/>`;
+        });
+        if (vc) vlanFill += `<text x="${PW / 2}" y="${PH / 2 + 4}" text-anchor="middle" fill="#fff" font-size="11" font-weight="700" style="paint-order:stroke;stroke:#000;stroke-width:2px">${esc(port.vlan)}</text>`;
+      }
       const nbDot = port.nb ? `<circle cx="${PW - 4}" cy="${PH - 9}" r="2.6" fill="#40c4ff" style="filter:drop-shadow(0 0 3px #40c4ff)"/>` : "";
       const disabledX = !port.adm
         ? `<path d="M14 10 L${PW - 14} ${PH - 10} M${PW - 14} 10 L14 ${PH - 10}" stroke="#ff5252" stroke-width="2"/>`
@@ -706,7 +782,7 @@ class BackplaneCard extends HTMLElement {
             up ? `style="filter:drop-shadow(0 0 2px ${color}66)"` : ""
           }/>
           <g ${flip}>${socket}${linkLed}${actLed}${utilBar}</g>
-          ${bolt}${nbDot}${disabledX}
+          ${bolt}${nbDot}${disabledX}${vlanFill}
           <text x="${PW / 2}" y="${labelY}" text-anchor="middle" fill="${isWan ? "#40c4ff" : up ? "#e0e0e0" : "#777"}" font-size="10" ${isWan ? 'font-weight="700"' : ""}>${esc(isWan ? port.n.toUpperCase() : port.n)}</text>
         </g>`;
     };
@@ -763,7 +839,7 @@ class BackplaneCard extends HTMLElement {
       </svg></div>`;
   }
 
-  _renderHealth(health, stp) {
+  _renderHealth(health, stp, conn) {
     if (!health) return "";
     const color = GRADE_COLORS[health.grade] || "#888";
     const r = 26;
@@ -786,7 +862,12 @@ class BackplaneCard extends HTMLElement {
       stp && stp.tc != null
         ? `<div class="muted" style="margin-top:6px">Spanning tree: ${esc(stp.tc)} topology changes${stp.since != null ? ` &middot; last ${esc(fmtAgo(stp.since))} ago` : ""}</div>`
         : "";
-    return `<div class="box"><h4>Health <span style="color:${color}">${esc(health.grade)}</span></h4><div class="hb">${ring}<div>${list}${stpLine}</div></div></div>`;
+    const c = conn || {};
+    // outages are listed as findings; only confirm a clean 24 h here
+    const reachLine = c.online === false || c.outages_24h
+      ? ""
+      : `<div class="muted" style="margin-top:6px">Reachability: no outages in 24 h</div>`;
+    return `<div class="box"><h4>Health <span style="color:${color}">${esc(health.grade)}</span></h4><div class="hb">${ring}<div>${list}${stpLine}${c.last_seen != null || c.online != null ? reachLine : ""}</div></div></div>`;
   }
 
   _renderPoeList(item, eth) {
@@ -857,6 +938,7 @@ class BackplaneCard extends HTMLElement {
       port.flaps_h ? kv("Link changes (1 h)", port.flaps_h, "#ffb300") : "",
       port.bc != null ? kv("Broadcast", `${port.bc} pkt/s`, port.bc >= 1000 ? "#ff5252" : null) : "",
       port.vlan != null ? kv("VLAN (PVID)", port.vlan) : "",
+      port.tag && port.tag.length ? kv("Tagged VLANs", port.tag.join(", "), "#40c4ff") : "",
       port.poe ? kv("PoE", port.pw != null ? `${port.pw} W` : port.poe, port.poe === "delivering" ? "#ffb300" : null) : "",
       port.lag ? kv("Trunk", port.lag, lagColor[port.lag]) : "",
       port.nb ? kv("Neighbour", port.nb.name || "-", "#40c4ff") : "",

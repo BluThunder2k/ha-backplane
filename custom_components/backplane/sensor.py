@@ -177,20 +177,28 @@ class BackplaneMapSensor(BackplaneEntity, SensorEntity):
     _attr_translation_key = "port_map"
     _attr_icon = "mdi:switch"
     _unrecorded_attributes = frozenset(
-        {"backplane", "system", "ports", "poe", "sensors", "totals", "ts", "health", "stp"}
+        {"backplane", "system", "ports", "poe", "sensors", "totals", "ts", "health", "stp", "conn"}
     )
 
     def __init__(self, coordinator: BackplaneCoordinator) -> None:
         super().__init__(coordinator, "port_map")
 
     @property
+    def available(self) -> bool:
+        # stays available while the device is offline so the card can show the
+        # last known state together with the outage
+        return self.coordinator.data is not None
+
+    @property
     def native_value(self) -> int | None:
         data = self.coordinator.data
-        return data["totals"]["up"] if data else None
+        if not data or not self.coordinator.last_update_success:
+            return 0 if data else None
+        return data["totals"]["up"]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        data = self.coordinator.data
+        data = self.coordinator.view()
         if not data:
             return {"backplane": True}
         return {
@@ -202,6 +210,7 @@ class BackplaneMapSensor(BackplaneEntity, SensorEntity):
             "totals": data["totals"],
             "health": data.get("health"),
             "stp": data.get("stp"),
+            "conn": data.get("conn"),
             "ts": data["ts"],
         }
 
@@ -219,13 +228,17 @@ class BackplaneHealthSensor(BackplaneEntity, SensorEntity):
         super().__init__(coordinator, "health")
 
     @property
+    def available(self) -> bool:
+        return self.coordinator.data is not None
+
+    @property
     def native_value(self) -> int | None:
-        data = self.coordinator.data
+        data = self.coordinator.view()
         return data["health"]["score"] if data else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        data = self.coordinator.data
+        data = self.coordinator.view()
         if not data:
             return {}
         health = data["health"]

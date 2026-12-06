@@ -28,6 +28,19 @@ BCAST_CRIT_PPS = 5000
 STP_TC_WARN_PER_H = 3
 SFP_RX_WARN_DBM = -20.0
 SFP_TEMP_WARN_C = 70.0
+OUTAGE_WARN_S = 300
+
+
+def fmt_duration(seconds: float) -> str:
+    """Short duration: 45 s, 12 min, 3 h 5 min, 2 d 4 h."""
+    s = int(max(0, seconds))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min"
+    if s < 86400:
+        return f"{s // 3600} h {(s % 3600) // 60} min"
+    return f"{s // 86400} d {(s % 86400) // 3600} h"
 
 
 def _finding(level: str, code: str, message: str, port: str | None = None) -> dict[str, Any]:
@@ -62,8 +75,18 @@ def evaluate(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(cpu, (int, float)) and cpu >= CPU_WARN:
         findings.append(_finding(WARNING, "cpu", f"High CPU load ({cpu} %)"))
 
+    conn = data.get("conn") or {}
+    if conn.get("online") is False:
+        findings.append(_finding(CRITICAL, "offline", f"Not reachable via SNMP for {fmt_duration(conn.get('down_now', 0))}"))
+    elif conn.get("outages_24h"):
+        count = conn["outages_24h"]
+        down = conn.get("down_24h", 0)
+        level = WARNING if down >= OUTAGE_WARN_S else INFO
+        plural = "outage" if count == 1 else "outages"
+        findings.append(_finding(level, "outage", f"{count} {plural} in the last 24 h ({fmt_duration(down)} not reachable)"))
+
     uptime = system.get("uptime")
-    if isinstance(uptime, (int, float)) and uptime < REBOOT_INFO_S:
+    if isinstance(uptime, (int, float)) and uptime < REBOOT_INFO_S and conn.get("online") is not False:
         hours = max(1, int(uptime // 3600))
         findings.append(_finding(INFO, "reboot", f"Rebooted {hours} h ago"))
 
@@ -190,6 +213,15 @@ def render_report(devices: list[dict[str, Any]]) -> tuple[str, str]:
         poe = dev.get("poe")
         poe_cell = f"{poe['used']} / {poe['budget']} W" if poe else "-"
         cpu = sysd.get("cpu")
+        conn = dev.get("conn") or {}
+        if conn.get("online") is False:
+            reach_cell = '<b style="color:#ff5252;">OFFLINE</b>'
+            text_lines.append(f"  offline for {fmt_duration(conn.get('down_now', 0))}")
+        elif conn.get("outages_24h"):
+            reach_cell = f'<b style="color:#ffb300;">{conn["outages_24h"]}&times; &middot; {esc(fmt_duration(conn.get("down_24h", 0)))}</b>'
+            text_lines.append(f"  outages 24 h: {conn['outages_24h']} ({fmt_duration(conn.get('down_24h', 0))})")
+        else:
+            reach_cell = '<b style="color:#69f0ae;">none</b>'
         blocks.append(
             f"""
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px 0;background:rgba(255,255,255,0.05);border:1px solid rgba(255,215,0,0.55);border-radius:12px;">
@@ -209,6 +241,7 @@ def render_report(devices: list[dict[str, Any]]) -> tuple[str, str]:
     <td>Today<br><b style="color:#ffd700;">{_fmt_bytes(totals.get('day_in', 0) + totals.get('day_out', 0))}</b></td>
     <td>CPU<br><b style="color:#ffd700;">{cpu if cpu is not None else '-'}{' %' if cpu is not None else ''}</b></td>
     <td>PoE<br><b style="color:#ffd700;">{poe_cell}</b></td>
+    <td>Outages 24 h<br>{reach_cell}</td>
   </tr>
   </table>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px;font-size:13px;border-top:1px solid rgba(255,215,0,0.2);">

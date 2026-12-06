@@ -37,7 +37,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         for entry in hass.config_entries.async_entries(DOMAIN):
             if entry.state is not ConfigEntryState.LOADED:
                 continue
-            data = entry.runtime_data.data
+            data = entry.runtime_data.view()
             if not data:
                 continue
             devices.append({"title": entry.title, **data})
@@ -53,6 +53,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                     "score": d["health"]["score"],
                     "grade": d["health"]["grade"],
                     "findings": d["health"]["findings"],
+                    "online": (d.get("conn") or {}).get("online", True),
+                    "outages_24h": (d.get("conn") or {}).get("outages_24h", 0),
                 }
                 for d in devices
             ],

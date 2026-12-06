@@ -23,6 +23,7 @@ from .const import (
     CONF_AUTH_PASSWORD,
     CONF_AUTH_PROTOCOL,
     CONF_COMMUNITY,
+    CONF_NEW_DEVICE_EVENTS,
     CONF_PORT_EVENTS,
     CONF_PORT_FILTER,
     CONF_PRIV_PASSWORD,
@@ -310,6 +311,9 @@ class BackplaneOptionsFlow(OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)),
                 vol.Optional(CONF_PORT_FILTER, default=options.get(CONF_PORT_FILTER, "")): str,
                 vol.Optional(CONF_PORT_EVENTS, default=options.get(CONF_PORT_EVENTS, True)): bool,
+                vol.Optional(
+                    CONF_NEW_DEVICE_EVENTS, default=options.get(CONF_NEW_DEVICE_EVENTS, True)
+                ): bool,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

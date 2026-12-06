@@ -24,10 +24,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     AUTO_EXCLUDE,
+    CONF_NEW_DEVICE_EVENTS,
     CONF_PORT_EVENTS,
     DOT1D_BASE_PORT_IFINDEX,
     DOT1D_TP_FDB_PORT,
     DOT1Q_TP_FDB_PORT,
+    EVENT_NEW_DEVICE,
     EVENT_PORT,
     FDB_INTERVAL,
     IP_NET_TO_MEDIA_PHYS,
@@ -41,8 +43,13 @@ from .const import (
     DOT3_FCS_ERRORS,
     DOMAIN,
     DOT1Q_PVID,
+    DOT1Q_VLAN_CUR_EGRESS,
+    DOT1Q_VLAN_CUR_UNTAGGED,
+    DOT1Q_VLAN_STATIC_EGRESS,
+    DOT1Q_VLAN_STATIC_UNTAGGED,
     DOT1Q_VLAN_NAME,
     HR_PROCESSOR_LOAD,
+    HR_SYSTEM_UPTIME,
     PETH_PORT_ADMIN,
     POE_RESTART_OFF_SECONDS,
     STP_TIME_SINCE_TC,
@@ -94,7 +101,8 @@ from .const import (
 )
 from .config_flow import build_client
 from .health import evaluate
-from .mibs import lldp_ipv4, xcvr_value
+from .mibs import lldp_ipv4, uptime_seconds, vlan_membership, xcvr_value
+from .reach import Reachability, find_new_macs, remember_macs
 from .snmp import Oid, SnmpClient, SnmpError, SnmpTimeout
 from .vendors import detect_vendor
 
@@ -187,6 +195,7 @@ class StaticInfo:
     transceivers: dict[int, str] = field(default_factory=dict)
     vlans: dict[int, str] = field(default_factory=dict)
     pvid: dict[int, int] = field(default_factory=dict)
+    vlan_ports: dict[int, dict[str, list[int]]] = field(default_factory=dict)
     sensors: dict[int, str] = field(default_factory=dict)
     has_poe: bool = False
     has_hp_poe_power: bool = False
@@ -194,6 +203,7 @@ class StaticInfo:
     has_dot3: bool = False
     has_bcast: bool = False
     has_stp: bool = False
+    has_hr_uptime: bool = False
     hr_cpus: list[int] = field(default_factory=list)
 
 
@@ -237,6 +247,15 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.host: str = entry.data[CONF_HOST]
         self.client = build_client(dict(entry.data))
         self._events = bool(entry.options.get(CONF_PORT_EVENTS, True))
+        self._new_device_events = bool(entry.options.get(CONF_NEW_DEVICE_EVENTS, True))
+        # reachability (24 h outages) and known MAC addresses, persisted
+        self.reach = Reachability()
+        self._known_store: Store[dict[str, Any]] = Store(
+            hass, 1, f"{DOMAIN}.known.{entry.entry_id}"
+        )
+        self._known: dict[str, Any] = {}
+        self._known_seeded = False
+        self._known_loaded = False
         self._prev_speed: dict[int, int] = {}
         self._fdb: dict[int, list[str]] = {}
         self._arp: dict[str, str] = {}
@@ -271,10 +290,41 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await super().async_shutdown()
         if self._vol_loaded:
             await self._vol_store.async_save(self._vol_data())
+        if self._known_loaded:
+            await self._known_store.async_save(self._known_data())
         self.client.close()
 
     def _vol_data(self) -> dict[str, Any]:
         return {"day": self._vol_day, "ports": {str(k): v for k, v in self._vol.items()}}
+
+    def _known_data(self) -> dict[str, Any]:
+        return {
+            "seeded": self._known_seeded,
+            "macs": self._known,
+            "reach": self.reach.to_dict(),
+        }
+
+    async def _known_prepare(self) -> None:
+        """Load known MACs and the outage history once."""
+        if self._known_loaded:
+            return
+        self._known_loaded = True
+        stored = await self._known_store.async_load()
+        if stored:
+            self._known = dict(stored.get("macs") or {})
+            self._known_seeded = bool(stored.get("seeded"))
+            self.reach.restore(stored.get("reach"), time.time())
+
+    def view(self) -> dict[str, Any] | None:
+        """Last data with the current reachability; re-evaluated while offline."""
+        if self.data is None:
+            return None
+        if self.last_update_success:
+            return self.data
+        data = dict(self.data)
+        data["conn"] = self.reach.snapshot(time.time())
+        data["health"] = evaluate(data)
+        return data
 
     async def _vol_prepare(self) -> None:
         """Load the stored day volume once and roll over at local midnight."""
@@ -359,6 +409,16 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for suffix, value in (await client.walk(DOT1Q_PVID)).items():
             if isinstance(value, int):
                 info.pvid[suffix[0]] = value
+        if info.vlans or info.pvid:
+            base = await client.walk(DOT1D_BASE_PORT_IFINDEX, max_repetitions=16)
+            bridge_to_if = {k[0]: v for k, v in base.items() if isinstance(v, int)}
+            egress = {k[-1]: v for k, v in (await client.walk(DOT1Q_VLAN_CUR_EGRESS)).items()}
+            untagged = {k[-1]: v for k, v in (await client.walk(DOT1Q_VLAN_CUR_UNTAGGED)).items()}
+            if not egress:
+                egress = {k[-1]: v for k, v in (await client.walk(DOT1Q_VLAN_STATIC_EGRESS)).items()}
+                untagged = {k[-1]: v for k, v in (await client.walk(DOT1Q_VLAN_STATIC_UNTAGGED)).items()}
+            membership = vlan_membership(egress, untagged, bridge_to_if)
+            info.vlan_ports = {i: m for i, m in membership.items() if i in info.ports}
 
         # LLDP neighbours: local port number -> ifIndex
         local_ids = await client.walk(LLDP_LOC_PORT_ID)
@@ -428,6 +488,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not info.is_hp:
             loads = await client.walk(HR_PROCESSOR_LOAD)
             info.hr_cpus = sorted(suffix[0] for suffix in loads)
+            hr_up = await client.get([HR_SYSTEM_UPTIME])
+            info.has_hr_uptime = isinstance(hr_up.get(HR_SYSTEM_UPTIME), int)
         if info.is_hp:
             hp = await client.get([HP_CPU])
             info.has_cpu = HP_CPU in hp
@@ -517,6 +579,44 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._arp = arp
         shared = self.hass.data.setdefault(DOMAIN, {}).setdefault("arp", {})
         shared[self.host] = arp
+        self._check_new_devices(info, fdb)
+
+    def _check_new_devices(self, info: StaticInfo, fdb: dict[int, list[str]]) -> None:
+        """Fire backplane_new_device for unknown MACs on edge ports."""
+        if not fdb:
+            return
+        now = time.time()
+        names = {i: p["name"] for i, p in info.ports.items()}
+        if self._known_seeded:
+            lag_members = {m for members in info.lag_members.values() for m in members}
+            eligible = {
+                i
+                for i, macs in fdb.items()
+                if info.ports.get(i, {}).get("kind") == "eth"
+                and i not in lag_members
+                and not (info.neighbors.get(i) or {}).get("switch")
+                and len(macs) <= MAX_MACS_PER_PORT
+            }
+            new = find_new_macs(self._known, fdb, eligible)
+            if new and self._new_device_events:
+                for if_index, mac in new:
+                    item = self._resolve_macs([mac])[0]
+                    self.hass.bus.async_fire(
+                        EVENT_NEW_DEVICE,
+                        {
+                            "device": self.config_entry.title,
+                            "host": self.host,
+                            "port": names.get(if_index, str(if_index)),
+                            "mac": mac,
+                            "vendor": item.get("v"),
+                            "name": item.get("n"),
+                            "ip": item.get("ip"),
+                        },
+                    )
+                    _LOGGER.info("New device %s on %s port %s", mac, self.host, names.get(if_index))
+        remember_macs(self._known, fdb, names, now)
+        self._known_seeded = True
+        self._known_store.async_delay_save(self._known_data, 60)
 
     def _resolve_macs(self, macs: list[str]) -> list[dict[str, Any]]:
         """Attach HA device names and IPs to MAC addresses."""
@@ -555,6 +655,15 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------ polling
 
     async def _async_update_data(self) -> dict[str, Any]:
+        await self._known_prepare()
+        try:
+            return await self._update()
+        except UpdateFailed:
+            self.reach.fail(time.time())
+            self._known_store.async_delay_save(self._known_data, 60)
+            raise
+
+    async def _update(self) -> dict[str, Any]:
         now_mono = time.monotonic()
         try:
             if self.static is None or now_mono - self._static_ts > DISCOVERY_INTERVAL:
@@ -581,6 +690,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         indexes = sorted(info.ports)
 
         oids: list[Oid] = [SYS_UPTIME]
+        if info.has_hr_uptime:
+            oids.append(HR_SYSTEM_UPTIME)
         for index in indexes:
             oids += [
                 IF_OPER_STATUS + (index,),
@@ -628,7 +739,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise SnmpError("sysUpTime missing")
 
         now = time.time()
-        uptime_s = int(values[SYS_UPTIME]) / 100
+        uptime_s = uptime_seconds(values[SYS_UPTIME], values.get(HR_SYSTEM_UPTIME)) or 0.0
         boot = now - uptime_s
         if self._boot_ts is None or abs(boot - self._boot_ts) > 120:
             self._boot_ts = boot
@@ -728,8 +839,15 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 hist.popleft()
             if len(hist) > 1:
                 port["err_h"] = err_total - hist[0][1]
+            membership = info.vlan_ports.get(index)
             if index in info.pvid:
                 port["vlan"] = info.pvid[index]
+            elif membership and len(membership["u"]) == 1:
+                port["vlan"] = membership["u"][0]
+            if membership:
+                tagged = [v for v in membership["t"] if v != port.get("vlan")]
+                if tagged:
+                    port["tag"] = tagged
             if index in lag_of:
                 port["lag"] = lag_of[index]
             if meta["kind"] == "lag":
@@ -763,6 +881,20 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if isinstance(milliwatt, int) and milliwatt > 0:
                         port["pw"] = round(milliwatt / 1000, 1)
             ports.append(port)
+
+        # trunk members carry the VLANs of their trunk
+        by_name = {p["n"]: p for p in ports}
+        for port in ports:
+            if port["k"] != "lag":
+                continue
+            for member_name in port.get("mem", []):
+                member = by_name.get(member_name)
+                if member is None:
+                    continue
+                if "vlan" in port and "vlan" not in member:
+                    member["vlan"] = port["vlan"]
+                if port.get("tag") and not member.get("tag"):
+                    member["tag"] = list(port["tag"])
 
         poe: dict[str, Any] | None = None
         if info.has_poe and PETH_MAIN_POWER in values:
@@ -836,6 +968,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             },
             "ts": int(now),
         }
+        self.reach.ok(now)
+        data["conn"] = self.reach.snapshot(now)
         data["health"] = evaluate(data)
         self._vol_store.async_delay_save(self._vol_data, 120)
         return data

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 DOMAIN = "backplane"
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 CONF_COMMUNITY = "community"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_PORT_FILTER = "port_filter"
 CONF_PORT_EVENTS = "port_events"
+CONF_NEW_DEVICE_EVENTS = "new_device_events"
 CONF_SNMP_VERSION = "snmp_version"
 CONF_V3_USER = "v3_user"
 CONF_AUTH_PROTOCOL = "auth_protocol"
@@ -17,6 +18,8 @@ CONF_PRIV_PROTOCOL = "priv_protocol"
 CONF_PRIV_PASSWORD = "priv_password"
 
 EVENT_PORT = "backplane_port_event"
+EVENT_NEW_DEVICE = "backplane_new_device"
+MAX_KNOWN_MACS = 4096
 FDB_INTERVAL = 120
 MAX_MACS_PER_PORT = 8
 
@@ -67,11 +70,18 @@ AUTO_EXCLUDE = (
 
 # ---- HOST-RESOURCES-MIB (Linux / OpenWrt CPU)
 HR_PROCESSOR_LOAD = (1, 3, 6, 1, 2, 1, 25, 3, 3, 1, 2)
+# system uptime of the host (sysUpTime only counts since the SNMP agent started)
+HR_SYSTEM_UPTIME = (1, 3, 6, 1, 2, 1, 25, 1, 1, 0)
 IFTYPE_LAG = 161
 
 # ---- Q-BRIDGE-MIB
 DOT1Q_VLAN_NAME = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 1)
 DOT1Q_PVID = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 5, 1, 1)
+# current VLAN membership (index timeMark.vid) and static fallback (index vid), PortList bitmaps
+DOT1Q_VLAN_CUR_EGRESS = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 2, 1, 4)
+DOT1Q_VLAN_CUR_UNTAGGED = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 2, 1, 5)
+DOT1Q_VLAN_STATIC_EGRESS = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 2)
+DOT1Q_VLAN_STATIC_UNTAGGED = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 4)
 
 # ---- BRIDGE-MIB / Q-BRIDGE-MIB forwarding database (MAC table)
 DOT1D_BASE_PORT_IFINDEX = (1, 3, 6, 1, 2, 1, 17, 1, 4, 1, 2)
@@ -149,3 +159,7 @@ HP_XCVR_RX_POWER = HP_XCVR + (15,)  # thousandths of dBm
 XCVR_NO_LIGHT = -99999999
 SFP_RX_WARN_DBM = -20.0
 SFP_TEMP_WARN_C = 70.0
+
+# reachability
+OUTAGE_WINDOW_S = 24 * 3600
+OUTAGE_WARN_S = 300

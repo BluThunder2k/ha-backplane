@@ -70,7 +70,8 @@
         "data": {
           "scan_interval": "Polling interval (seconds)",
           "port_filter": "Port filter (regex on interface name, empty = auto)",
-          "port_events": "Fire port events (link up/down, speed change)"
+          "port_events": "Fire port events (link up/down, speed change)",
+          "new_device_events": "Fire an event when a new device appears on a port"
         },
         "description": "Auto mode hides bridges, Wi-Fi, VPN and VLAN sub-interfaces. Example filter for OpenWrt: ^(wan|lan\\d+)$"
       }
@@ -134,6 +135,9 @@
       }
     },
     "binary_sensor": {
+      "connectivity": {
+        "name": "Connectivity"
+      },
       "health_problem": {
         "name": "Health problem"
       },

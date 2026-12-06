@@ -71,7 +71,8 @@
         "data": {
           "scan_interval": "Abfrageintervall (Sekunden)",
           "port_filter": "Port-Filter (Regex auf den Interface-Namen, leer = automatisch)",
-          "port_events": "Port-Events auslösen (Link an/aus, Speed-Wechsel)"
+          "port_events": "Port-Events auslösen (Link an/aus, Speed-Wechsel)",
+          "new_device_events": "Ereignis auslösen, wenn ein neues Gerät an einem Port auftaucht"
         }
       }
     },
@@ -134,6 +135,9 @@
       }
     },
     "binary_sensor": {
+      "connectivity": {
+        "name": "Erreichbarkeit"
+      },
       "health_problem": {
         "name": "Health-Problem"
       },

@@ -1,4 +1,4 @@
-"""Hardware health binary sensors (fan / power supply) for Backplane."""
+"""Binary sensors for Backplane: reachability, health problem, hardware, port links."""
 
 from __future__ import annotations
 
@@ -6,6 +6,9 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
+from datetime import UTC, datetime
+from typing import Any
+
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -22,7 +25,10 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     sensors = (coordinator.data or {}).get("sensors", [])
-    entities: list[BinarySensorEntity] = [BackplaneProblemSensor(coordinator)]
+    entities: list[BinarySensorEntity] = [
+        BackplaneConnectivitySensor(coordinator),
+        BackplaneProblemSensor(coordinator),
+    ]
     entities += [
         BackplaneHealthSensor(coordinator, item["id"], item["name"]) for item in sensors
     ]
@@ -31,6 +37,42 @@ async def async_setup_entry(
         for port in (coordinator.data or {}).get("ports", [])
     ]
     async_add_entities(entities)
+
+
+def _iso(ts: float | None) -> str | None:
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat() if ts else None
+
+
+class BackplaneConnectivitySensor(BackplaneEntity, BinarySensorEntity):
+    """On while the device answers SNMP; outages of the last 24 h as attributes."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_translation_key = "connectivity"
+
+    def __init__(self, coordinator: BackplaneCoordinator) -> None:
+        super().__init__(coordinator, "connectivity")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool | None:
+        online = self.coordinator.reach.online
+        return None if online is None else online
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        snap = self.coordinator.reach.snapshot(datetime.now(UTC).timestamp())
+        return {
+            "last_seen": _iso(snap["last_seen"]),
+            "since": _iso(snap["since"]),
+            "outages_24h": snap["outages_24h"],
+            "downtime_24h_min": round(snap["down_24h"] / 60, 1),
+            "outages": [
+                {"start": _iso(start), "end": _iso(end)} for start, end in snap["outages"]
+            ],
+        }
 
 
 class BackplaneProblemSensor(BackplaneEntity, BinarySensorEntity):
@@ -43,8 +85,12 @@ class BackplaneProblemSensor(BackplaneEntity, BinarySensorEntity):
         super().__init__(coordinator, "health_problem")
 
     @property
+    def available(self) -> bool:
+        return self.coordinator.data is not None
+
+    @property
     def is_on(self) -> bool | None:
-        data = self.coordinator.data
+        data = self.coordinator.view()
         if not data:
             return None
         return data["health"]["grade"] != "healthy"
